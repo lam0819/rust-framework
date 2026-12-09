@@ -48,6 +48,10 @@ pub enum Error {
     /// The response's body isn't JSON of the expected type.
     #[error(transparent)]
     Decode(DecodeError),
+    /// The response's body was larger than the request's
+    /// [`max_response_size`](super::PendingRequest::max_response_size).
+    #[error(transparent)]
+    TooLarge(TooLargeError),
     /// The request couldn't be sent. Its URL, a header, or its body is invalid, the client's
     /// [transport](super::Client::configure_transport) can't be built, or requests are
     /// [faked](super::fake) and no fake answers this one.
@@ -193,6 +197,7 @@ fn summary(error: &(dyn StdError + 'static)) -> Option<crate::foundation::teleme
         Error::Status(response) => Summary::status(response.status().as_u16()),
         Error::Connection(connection) => Summary::new(connection.kind, connection.kind),
         Error::Decode(_) => Summary::new("decode", "HTTP response decode failed"),
+        Error::TooLarge(_) => Summary::new("too_large", "HTTP response body too large"),
         Error::Invalid(invalid) if invalid.is_stray() => Summary::new("stray", "no fake answers the HTTP request"),
         Error::Invalid(_) => Summary::new("invalid", "the HTTP request is invalid"),
     };
@@ -284,6 +289,41 @@ impl StdError for InvalidRequest {
         self.source.as_deref().map(|source| source as &(dyn StdError + 'static))
     }
 }
+
+/// A response whose body exceeded a request's
+/// [`max_response_size`](super::PendingRequest::max_response_size).
+#[derive(Debug, Clone)]
+pub struct TooLargeError {
+    pub(super) url: String,
+    pub(super) limit: u64,
+}
+
+impl TooLargeError {
+    pub(super) fn new(url: &Url, redact_url: bool, limit: u64) -> Self {
+        Self {
+            url: display_url(url, redact_url),
+            limit,
+        }
+    }
+
+    /// The most bytes the request allows.
+    pub fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    /// The URL, without its query string.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl fmt::Display for TooLargeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the response from {} is larger than {} bytes", self.url, self.limit)
+    }
+}
+
+impl StdError for TooLargeError {}
 
 /// A response whose body isn't JSON of the expected type.
 ///

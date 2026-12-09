@@ -1,9 +1,11 @@
+use std::future::Future;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use http::StatusCode;
 use tracing::Instrument as _;
+use url::Url;
 
 use super::body::Outgoing;
 use super::error::{display_url, span_url};
@@ -11,7 +13,7 @@ use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
 use super::stream::{Body, StreamedResponse, within};
-use super::{Client, Error, InvalidRequest, Request, Response};
+use super::{Client, ConnectionError, Error, InvalidRequest, Request, Response, TooLargeError};
 
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
@@ -24,6 +26,7 @@ pub(super) struct Prepared {
     pub(super) streaming: bool,
     pub(super) ensure_successful: bool,
     pub(super) redact_url: bool,
+    pub(super) max_response_size: Option<u64>,
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) configure_transport: Vec<ConfigureTransport>,
@@ -231,21 +234,35 @@ impl Prepared {
         let builder = self.body.apply(head, builder).await?;
 
         // A stream's body is handed over unread, and its timeout limits each wait for more...
-        within(limit, url, self.redact_url, async {
-            let response = builder.send().await?;
-            let (status, headers, url) = (response.status(), response.headers().clone(), response.url().clone());
+        within_client(limit, url, self.redact_url, async {
+            let response = builder
+                .send()
+                .await
+                .map_err(|error| Error::Connection(ConnectionError::new(url, self.redact_url, error)))?;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let final_url = response.url().clone();
+            let max = self.max_response_size;
+
+            if let Some(max) = max
+                && response.content_length().is_some_and(|length| length > max)
+            {
+                return Err(Error::TooLarge(TooLargeError::new(&final_url, self.redact_url, max)));
+            }
+
             let body = if self.streaming {
                 Body::Network(response, timeout, tracing::Span::none())
             } else {
-                Body::Read(response.bytes().await?)
+                Body::Read(read_body(response, max, &final_url, self.redact_url).await?)
             };
 
             Ok(StreamedResponse {
                 status,
                 headers,
-                url,
+                url: final_url,
                 redact_url: self.redact_url,
                 body,
+                limit: max,
             })
         })
         .await
@@ -254,6 +271,46 @@ impl Prepared {
     fn rejects(&self, response: &StreamedResponse) -> bool {
         self.ensure_successful && !response.successful()
     }
+}
+
+/// Like [`within`], but for an operation that returns the client's own [`Error`].
+async fn within_client<T>(
+    limit: Duration,
+    url: &Url,
+    redact_url: bool,
+    operation: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    if limit.is_zero() {
+        operation.await
+    } else {
+        tokio::time::timeout(limit, operation)
+            .await
+            .map_err(|_| Error::Connection(ConnectionError::timed_out(url, redact_url)))?
+    }
+}
+
+/// Read a buffered body, stopping once `max` bytes have arrived when it is set.
+async fn read_body(
+    mut response: reqwest::Response,
+    max: Option<u64>,
+    url: &Url,
+    redact_url: bool,
+) -> Result<Bytes, Error> {
+    let mut body = BytesMut::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| Error::Connection(ConnectionError::new(url, redact_url, error)))?
+    {
+        if let Some(max) = max
+            && (body.len() as u64).saturating_add(chunk.len() as u64) > max
+        {
+            return Err(Error::TooLarge(TooLargeError::new(url, redact_url, max)));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    Ok(body.freeze())
 }
 
 /// Read enough of a rejected streamed response's body to explain the failure.

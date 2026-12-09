@@ -10,7 +10,7 @@ use tracing::Instrument;
 use url::Url;
 
 use super::error::display_url;
-use super::{ConnectionError, Error, Response};
+use super::{ConnectionError, Error, Response, TooLargeError};
 
 /// A response whose body you read as it arrives, from
 /// [`PendingRequest::stream`](super::PendingRequest::stream).
@@ -45,6 +45,8 @@ pub struct StreamedResponse {
     pub(super) url: Url,
     pub(super) redact_url: bool,
     pub(super) body: Body,
+    /// The most body bytes to read, for [`max_response_size`](super::PendingRequest::max_response_size).
+    pub(super) limit: Option<u64>,
 }
 
 pub(super) enum Body {
@@ -113,15 +115,17 @@ impl StreamedResponse {
     /// A faked body arrives one line per chunk. The stream ends when the body ends, or after an
     /// error, such as an [`Error::Connection`] when no more of the body arrives in time.
     pub fn chunks(self) -> impl Stream<Item = Result<Bytes, Error>> + Send + Unpin + 'static {
+        let limit = self.limit;
         match self.body {
             Body::Read(body) => stream::iter(lines(&body).into_iter().map(Ok)).boxed(),
             Body::Network(response, idle, span) => {
                 let redact_url = self.redact_url;
                 stream::try_unfold(
-                    (response, span, self.url),
-                    move |(mut response, span, url)| async move {
-                        let chunk = next_chunk(&mut response, idle, &span, &url, redact_url).await?;
-                        Ok(chunk.map(|chunk| (chunk, (response, span, url))))
+                    (response, span, self.url, 0_u64),
+                    move |(mut response, span, url, seen)| async move {
+                        let mut seen = seen;
+                        let chunk = next_chunk(&mut response, idle, &span, &url, redact_url, limit, &mut seen).await?;
+                        Ok(chunk.map(|chunk| (chunk, (response, span, url, seen))))
                     },
                 )
                 .boxed()
@@ -185,7 +189,18 @@ impl StreamedResponse {
             Body::Read(body) => body,
             Body::Network(mut response, idle, span) => {
                 let mut body = BytesMut::new();
-                while let Some(chunk) = next_chunk(&mut response, idle, &span, &self.url, self.redact_url).await? {
+                let mut seen = 0_u64;
+                while let Some(chunk) = next_chunk(
+                    &mut response,
+                    idle,
+                    &span,
+                    &self.url,
+                    self.redact_url,
+                    self.limit,
+                    &mut seen,
+                )
+                .await?
+                {
                     body.extend_from_slice(&chunk);
                 }
                 body.freeze()
@@ -226,6 +241,7 @@ impl From<Response> for StreamedResponse {
             url: response.url,
             redact_url: response.redact_url,
             body: Body::Read(response.body),
+            limit: None,
         }
     }
 }
@@ -265,15 +281,30 @@ async fn next_chunk(
     span: &tracing::Span,
     url: &Url,
     redact_url: bool,
+    limit: Option<u64>,
+    seen: &mut u64,
 ) -> Result<Option<Bytes>, Error> {
     let chunk = within(idle, url, redact_url, response.chunk())
         .instrument(span.clone())
         .await;
     if let Err(error) = &chunk {
         crate::foundation::telemetry::fail(span, error);
+
+        return chunk;
     }
 
-    chunk
+    let chunk = chunk?;
+    if let (Some(max), Some(bytes)) = (limit, &chunk) {
+        *seen = (*seen).saturating_add(bytes.len() as u64);
+        if *seen > max {
+            let error = Error::TooLarge(TooLargeError::new(url, redact_url, max));
+            crate::foundation::telemetry::fail(span, &error);
+
+            return Err(error);
+        }
+    }
+
+    Ok(chunk)
 }
 
 fn lines(body: &Bytes) -> Vec<Bytes> {

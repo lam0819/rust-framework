@@ -54,6 +54,7 @@ pub struct PendingRequest {
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) ensure_successful: bool,
     pub(super) redact_url: bool,
+    pub(super) max_response_size: Option<u64>,
     pub(super) invalid: Option<InvalidRequest>,
 }
 
@@ -584,6 +585,25 @@ impl PendingRequest {
     /// ```
     pub fn redact_url(mut self) -> Self {
         self.redact_url = true;
+        self
+    }
+
+    /// Cap the response body at this many bytes.
+    ///
+    /// A response larger than `bytes` fails with [`Error::TooLarge`], whether the body is
+    /// [buffered](Self::send) or [streamed](Self::stream). When the server sends a `Content-Length`
+    /// over `bytes`, the request fails before reading the body. Use this for URLs that a user
+    /// supplies, so a huge or endless response can't exhaust memory.
+    ///
+    /// ```no_run
+    /// # async fn example(preview_url: &str) -> laravel::Result<()> {
+    /// laravel::http::client::get(preview_url)
+    ///     .max_response_size(5 * 1024 * 1024)
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn max_response_size(mut self, bytes: u64) -> Self {
+        self.max_response_size = Some(bytes);
         self
     }
 

@@ -15,6 +15,7 @@ use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(crate) async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1641,6 +1642,128 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("https://hooks.example.com/fail/public-path"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn max_response_size_caps_buffered_bodies() {
+    let url = serve(axum::Router::new().route("/big", get(|| async { vec![b'a'; 64] }))).await;
+    let app = application();
+    app.scope(async || {
+        // Under the limit arrives whole.
+        let response = client::get(format!("{url}/big")).max_response_size(128).await.unwrap();
+        assert_eq!(response.bytes().len(), 64);
+
+        // Over the limit fails with the dedicated error.
+        let error = client::get(format!("{url}/big"))
+            .max_response_size(16)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::TooLarge(ref too_large) if too_large.limit() == 16),
+            "{error:?}"
+        );
+
+        // Without a limit, behaviour is unchanged.
+        let response = client::get(format!("{url}/big")).await.unwrap();
+        assert_eq!(response.bytes().len(), 64);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn max_response_size_fails_on_a_large_content_length_before_reading() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // Drain the request so closing the socket doesn't reset the client.
+        let mut request = [0_u8; 1024];
+        let _ = socket.read(&mut request).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n")
+            .await;
+        // Never send the body: the client must fail on the header alone.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+
+    let app = application();
+    app.scope(async || {
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client::get(format!("http://{address}")).max_response_size(10),
+        )
+        .await
+        .expect("the client fails before reading the body");
+        assert!(matches!(result.unwrap_err(), Error::TooLarge(_)));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn max_response_size_caps_a_chunked_body_and_a_stream() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // Drain the request so closing the socket doesn't reset the client.
+        let mut request = [0_u8; 1024];
+        let _ = socket.read(&mut request).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .await;
+        let _ = socket.write_all(b"40\r\n").await;
+        let _ = socket.write_all(&[b'a'; 64]).await;
+        let _ = socket.write_all(b"\r\n0\r\n\r\n").await;
+    });
+
+    let app = application();
+    app.scope(async || {
+        // A chunked body has no Content-Length, so the limit is enforced while reading.
+        let error = client::get(format!("http://{address}"))
+            .max_response_size(16)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::TooLarge(_)), "{error:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn max_response_size_caps_bytes_read_from_a_stream() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // Drain the request so closing the socket doesn't reset the client.
+        let mut request = [0_u8; 1024];
+        let _ = socket.read(&mut request).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .await;
+        let _ = socket.write_all(b"40\r\n").await;
+        let _ = socket.write_all(&[b'a'; 64]).await;
+        let _ = socket.write_all(b"\r\n0\r\n\r\n").await;
+    });
+
+    let app = application();
+    app.scope(async || {
+        let mut chunks = client::get(format!("http://{address}"))
+            .max_response_size(16)
+            .stream()
+            .await
+            .unwrap()
+            .chunks();
+
+        let mut error = None;
+        while let Some(chunk) = chunks.next().await {
+            if let Err(chunk_error) = chunk {
+                error = Some(chunk_error);
+                break;
+            }
+        }
+        assert!(matches!(error, Some(Error::TooLarge(_))), "{error:?}");
     })
     .await;
 }

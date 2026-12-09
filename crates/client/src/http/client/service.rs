@@ -305,6 +305,7 @@ impl Client {
             streaming,
             ensure_successful: pending.ensure_successful,
             redact_url: pending.redact_url,
+            max_response_size: pending.max_response_size,
             retry: pending.retry,
             retry_when: pending.retry_when,
             configure_transport: pending.configure_transport,
