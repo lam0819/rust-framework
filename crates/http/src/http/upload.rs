@@ -12,7 +12,7 @@ use http::StatusCode;
 use http_body::Body as _;
 use serde_json::{Map, Value};
 use tempfile::TempPath;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::input;
 use super::middleware::limits;
@@ -170,12 +170,45 @@ impl UploadedFile {
     ///
     /// Fails when the file can't be read.
     pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
-        tokio::fs::read(&self.0.path).await
+        self.bytes_with_limit(u64::MAX).await
+    }
+
+    /// The file's contents, read only up to `limit` bytes.
+    ///
+    /// The limit applies to the bytes actually read, not only to the size recorded when the
+    /// upload was parsed, so a file that grows during the read can't exceed it. A file larger than
+    /// `limit` fails with [`ErrorKind::InvalidData`](std::io::ErrorKind::InvalidData) instead of
+    /// being read, so an untrusted upload can't be pulled into memory without a bound.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be read or is larger than `limit`.
+    pub async fn bytes_with_limit(&self, limit: u64) -> std::io::Result<Vec<u8>> {
+        if self.0.size > limit {
+            return Err(too_large(limit));
+        }
+
+        let file = tokio::fs::File::open(&self.0.path).await?;
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes).await?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+            return Err(too_large(limit));
+        }
+
+        Ok(bytes)
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// An I/O error for an upload larger than `limit`.
+fn too_large(limit: u64) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("the upload is larger than {limit} bytes"),
+    )
 }
 
 /// An upload waiting to be copied to a storage disk, from [`UploadedFile::store`] or

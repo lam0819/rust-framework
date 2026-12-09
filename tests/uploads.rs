@@ -235,6 +235,12 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     let contents = file.bytes().await.unwrap();
                     json!({ "path": file.path(), "length": contents.len() }).to_string()
                 });
+                route.post("/bounded", async |Valid(form): Valid<AvatarForm>| {
+                    let file = form.avatar.unwrap();
+                    let within = file.bytes_with_limit(100).await.map(|bytes| bytes.len());
+                    let over = file.bytes_with_limit(8).await.is_err();
+                    Json(json!({ "within": within.ok(), "over_limit_error": over }))
+                });
                 route
                     .post("/small", async |Valid(form): Valid<AvatarForm>| {
                         form.avatar.is_some().to_string()
@@ -1006,4 +1012,17 @@ async fn custom_rules_and_dotted_map_keys_inspect_uploaded_files_through_input_v
                 "documents": ["The documents field must be an image."],
             }),
         );
+}
+
+#[tokio::test]
+async fn bytes_with_limit_refuses_an_upload_over_the_limit() {
+    let response = app()
+        .post("/bounded")
+        .attach("avatar", Attachment::from_data(PNG, "photo.png"))
+        .await;
+
+    response.assert_ok().assert_json(json!({
+        "within": PNG.len(),
+        "over_limit_error": true,
+    }));
 }
