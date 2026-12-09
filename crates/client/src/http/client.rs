@@ -44,6 +44,7 @@ mod response;
 mod retry;
 mod sending;
 mod service;
+mod ssrf;
 mod stream;
 mod template;
 

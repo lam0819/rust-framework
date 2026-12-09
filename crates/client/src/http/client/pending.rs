@@ -54,6 +54,7 @@ pub struct PendingRequest {
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) ensure_successful: bool,
     pub(super) redact_url: bool,
+    pub(super) deny_private_networks: bool,
     pub(super) invalid: Option<InvalidRequest>,
 }
 
@@ -453,6 +454,27 @@ impl PendingRequest {
     /// ```
     pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.timeout = Some(exact_duration(timeout));
+        self
+    }
+
+    /// Refuse to connect to private or otherwise non-public addresses, so a URL a user supplied
+    /// can't reach cloud-metadata endpoints such as `169.254.169.254`, `localhost`, or an internal
+    /// service.
+    ///
+    /// The guard drops non-public answers from DNS (so a second lookup can't swap the address),
+    /// refuses a URL whose host is a literal non-public IP, and checks again on every redirect. It
+    /// also disables proxies, because a proxied request connects to the proxy rather than the
+    /// target, so the target's address would never be checked.
+    ///
+    /// ```no_run
+    /// # async fn example(preview_url: &str) -> laravel::Result<()> {
+    /// laravel::http::client::get(preview_url)
+    ///     .deny_private_networks()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn deny_private_networks(mut self) -> Self {
+        self.deny_private_networks = true;
         self
     }
 

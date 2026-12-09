@@ -24,6 +24,7 @@ pub(super) struct Prepared {
     pub(super) streaming: bool,
     pub(super) ensure_successful: bool,
     pub(super) redact_url: bool,
+    pub(super) deny_private_networks: bool,
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) configure_transport: Vec<ConfigureTransport>,

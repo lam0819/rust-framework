@@ -1644,3 +1644,50 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn deny_private_networks_blocks_private_hosts() {
+    let url = serve(axum::Router::new().route("/ok", get(|| async { "ok" }))).await;
+    let app = application();
+    app.scope(async || {
+        // Without the guard, loopback is reachable as before.
+        client::get(format!("{url}/ok")).await.unwrap();
+
+        // With the guard, the literal loopback IP is refused.
+        let error = client::get(format!("{url}/ok"))
+            .deny_private_networks()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Connection(ref connection) if connection.is_blocked()),
+            "{error:?}"
+        );
+
+        // A hostname that resolves to loopback is refused too.
+        let hostname = url.replace("127.0.0.1", "localhost");
+        let error = client::get(format!("{hostname}/ok"))
+            .deny_private_networks()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Connection(ref connection) if connection.is_blocked()),
+            "{error:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deny_private_networks_keeps_fakes_working() {
+    let app = application();
+    app.scope(async || {
+        let http = client::fake().with("*", "faked");
+        let response = client::get("https://example.com/thing")
+            .deny_private_networks()
+            .await
+            .unwrap();
+        assert_eq!(response.text(), "faked");
+        http.assert_sent_count(1);
+    })
+    .await;
+}

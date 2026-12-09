@@ -6,6 +6,7 @@ use http::StatusCode;
 use url::Url;
 
 use super::Response;
+use super::ssrf::BlockedAddress;
 
 const SUMMARY_LENGTH: usize = 120;
 
@@ -121,10 +122,30 @@ impl ConnectionError {
             url: display_url(url, redact_url),
             reason: reason.to_string(),
             timeout: error.is_timeout(),
-            kind: connection_kind(&error),
+            kind: if has_blocked_source(&error) {
+                "blocked"
+            } else {
+                connection_kind(&error)
+            },
             // Its own message would repeat the URL with its query string...
             source: Some(Arc::new(error.without_url())),
         }
+    }
+
+    pub(super) fn blocked(url: &Url, redact_url: bool) -> Self {
+        Self {
+            url: display_url(url, redact_url),
+            reason: BlockedAddress.to_string(),
+            timeout: false,
+            kind: "blocked",
+            source: None,
+        }
+    }
+
+    /// Whether the request refused a private or otherwise non-public address, because it called
+    /// [`deny_private_networks`](super::PendingRequest::deny_private_networks).
+    pub fn is_blocked(&self) -> bool {
+        self.kind == "blocked"
     }
 
     pub(super) fn faked(url: &Url, redact_url: bool) -> Self {
@@ -156,6 +177,19 @@ impl ConnectionError {
     pub fn url(&self) -> &str {
         &self.url
     }
+}
+
+/// Whether `error` or any of its sources is a blocked-address failure.
+fn has_blocked_source(error: &(dyn StdError + 'static)) -> bool {
+    let mut source: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(cause) = source {
+        if cause.is::<BlockedAddress>() {
+            return true;
+        }
+        source = cause.source();
+    }
+
+    false
 }
 
 /// Why a request got no response, as a trace's `error.type` names it.

@@ -12,8 +12,9 @@ use jiff::ZonedDateTimeArithmetic;
 use super::body::Outgoing;
 use super::request::SentBody;
 use super::sending::Prepared;
+use super::ssrf::{PublicResolver, guarded_redirect_policy, host_is_blocked};
 use super::stream::StreamedResponse;
-use super::{Error, InvalidRequest, PendingRequest, Request, Response};
+use super::{ConnectionError, Error, InvalidRequest, PendingRequest, Request, Response};
 use crate::clock::exact_duration;
 use crate::context::{Context, Internals};
 
@@ -288,6 +289,9 @@ impl Client {
             (None, Ok(user_agent)) => user_agent,
         };
         let url = pending.url()?;
+        if pending.deny_private_networks && host_is_blocked(&url) {
+            return Err(Error::Connection(ConnectionError::blocked(&url, pending.redact_url)));
+        }
         let mut headers = pending.headers;
         headers.entry(header::USER_AGENT).or_insert_with(|| user_agent.clone());
         let body = Outgoing::prepare(pending.payload, pending.attachments, &mut headers, base_path)?;
@@ -305,6 +309,7 @@ impl Client {
             streaming,
             ensure_successful: pending.ensure_successful,
             redact_url: pending.redact_url,
+            deny_private_networks: pending.deny_private_networks,
             retry: pending.retry,
             retry_when: pending.retry_when,
             configure_transport: pending.configure_transport,
@@ -313,7 +318,8 @@ impl Client {
     }
 
     pub(super) fn transport<'a>(&'a self, request: &'a Prepared) -> Result<&'a reqwest::Client, &'a InvalidRequest> {
-        let cache = if request.configure_transport.is_empty() {
+        // A guarded request builds its own client: the shared one may already exist unguarded.
+        let cache = if request.configure_transport.is_empty() && !request.deny_private_networks {
             &*self.transport
         } else {
             &request.transport
@@ -328,6 +334,13 @@ impl Client {
         }
         for configure in self.configure_transport.iter().chain(&request.configure_transport) {
             builder = configure(builder);
+        }
+        if request.deny_private_networks {
+            // Applied last so a user transport callback can't silently drop the guard.
+            builder = builder
+                .dns_resolver(PublicResolver)
+                .redirect(guarded_redirect_policy())
+                .no_proxy();
         }
         let transport = builder
             .build()
