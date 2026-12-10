@@ -35,53 +35,12 @@ pub(crate) use laravel_database::crypt::*;
 pub use laravel_database::crypt::{__KeepCiphertext, __decrypt_json, __encrypt_json, __same_json};
 #[doc(inline)]
 pub use laravel_database::crypt::{
-    Cipher, DecryptError, EncryptError, Encrypter, KeyError, decrypt, decrypt_string, encrypt, encrypt_string,
+    Cipher, DecryptError, EncryptError, Encrypter, KeyError, decrypt, decrypt_string, encrypt, encrypt_string, sign,
+    verify,
 };
 #[cfg(feature = "database")]
 #[doc(inline)]
 pub use laravel_database::crypt::{Encryptable, Encrypted};
-
-/// Signs `message` as one value with the application's current `APP_KEY`, returning lowercase hex.
-///
-/// This is the keyed signature behind [signed URLs](crate::url::signed_route), available to
-/// packages that need to sign something of their own, such as a webhook payload or a download link.
-/// Signatures always use the current key. [`verify`] also accepts the keys in
-/// `APP_PREVIOUS_KEYS`, so rotating `APP_KEY` leaves links signed before the rotation working.
-///
-/// # Errors
-///
-/// Fails when the application has no non-empty `APP_KEY`, such as before `key:generate`.
-///
-/// # Panics
-///
-/// Panics outside an application [`Context`](crate::context::Context).
-pub fn sign(message: impl AsRef<[u8]>) -> crate::Result<String> {
-    let app = &crate::config().app;
-    let key = app.key.as_deref().filter(|key| !key.is_empty()).ok_or_else(|| {
-        laravel_core::error::fail("cannot sign without an `APP_KEY`: run `cargo run -- key:generate`")
-    })?;
-
-    Ok(hmac::sign(key.as_bytes(), [message.as_ref()]))
-}
-
-/// Whether `signature` is the lowercase hex [signature](sign) of `message` under the application's
-/// current `APP_KEY` or any key in `APP_PREVIOUS_KEYS`, compared in constant time.
-///
-/// # Panics
-///
-/// Panics outside an application [`Context`](crate::context::Context).
-#[must_use]
-pub fn verify(message: impl AsRef<[u8]>, signature: &str) -> bool {
-    let app = &crate::config().app;
-    let message = message.as_ref();
-
-    app.key
-        .iter()
-        .chain(&app.previous_keys)
-        .map(String::as_str)
-        .filter(|key| !key.is_empty())
-        .any(|key| hmac::verify(key.as_bytes(), [message], signature))
-}
 
 #[cfg(test)]
 mod tests {
@@ -106,7 +65,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signatures_sign_with_the_current_key_and_verify_with_previous_ones() {
+    async fn signatures_verify_for_their_purpose_with_the_current_or_a_previous_key() {
+        let signed_before_rotation = crate::Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| config.app.key = Some("previous-app-key".to_owned()))
+            .create()
+            .scope(async || sign("invoice", "42").unwrap())
+            .await;
+
         let app = crate::Application::configure()
             .replace_env(crate::config::Env::default())
             .with_config(|config, _| {
@@ -116,20 +82,21 @@ mod tests {
             .create();
 
         app.scope(async || {
-            let signature = sign("payload").unwrap();
+            let signature = sign("invoice", "42").unwrap();
+            assert_ne!(signature, signed_before_rotation);
+            assert!(verify("invoice", "42", &signature));
+            assert!(verify("invoice", "42", &signed_before_rotation));
 
-            // New signatures use the current key only.
-            assert_eq!(signature, hmac::sign(b"current-app-key", [b"payload"]));
-            assert_ne!(signature, hmac::sign(b"previous-app-key", [b"payload"]));
+            assert!(!verify("invoice", "43", &signature));
+            assert!(!verify("receipt", "42", &signature));
+            assert!(!verify("invoice", "42", &signature[..62]));
+            assert!(!verify("invoice", "42", "not hex"));
 
-            // Verification accepts both the current and any previous key.
-            assert!(verify("payload", &signature));
-            assert!(verify("payload", &hmac::sign(b"previous-app-key", [b"payload"])));
-
-            // A changed message or an unknown key fails.
-            assert!(!verify("other", &signature));
-            assert!(!verify("payload", &hmac::sign(b"another-key", [b"payload"])));
-            assert!(!verify("payload", "not hex"));
+            // The purpose and message stay apart, and no purpose signs like a signed URL...
+            assert_ne!(sign("ab", "c").unwrap(), sign("a", "bc").unwrap());
+            let url = "https://example.com/unsubscribe/1";
+            assert!(!verify("", url, &hmac::sign(b"current-app-key", [url])));
+            assert_ne!(sign("", url).unwrap(), hmac::sign(b"current-app-key", [url]));
         })
         .await;
     }
@@ -142,8 +109,8 @@ mod tests {
             .create();
 
         app.scope(async || {
-            assert!(sign("payload").is_err());
-            assert!(!verify("payload", "00"));
+            assert!(sign("invoice", "42").is_err());
+            assert!(!verify("invoice", "42", "00"));
         })
         .await;
     }

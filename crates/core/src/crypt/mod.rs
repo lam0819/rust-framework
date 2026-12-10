@@ -87,6 +87,70 @@ pub fn decrypt<T: DeserializeOwned>(payload: &str) -> crate::Result<T> {
         .decrypt(payload)?)
 }
 
+/// Signs `message` for `purpose` with the application's current key, returning lowercase hex.
+///
+/// Sign a value your application issues and later checks itself, such as a token in a form, a
+/// cookie, or a link, so it can tell whether someone changed the value. The `purpose` names what
+/// the signature is for, such as `"invoice-download"`: a signature only [verifies](verify) for the
+/// purpose it was made for, and never as a signed URL's signature.
+///
+/// Don't sign values for another service with the application's key, such as outgoing webhooks:
+/// the receiver would need the key to check them. Sign those with a secret you share with it.
+///
+/// ```no_run
+/// # fn example(invoice: u64) -> laravel::Result<()> {
+/// let signature = laravel::crypt::sign("invoice-download", invoice.to_string())?;
+///
+/// assert!(laravel::crypt::verify("invoice-download", invoice.to_string(), &signature));
+/// assert!(!laravel::crypt::verify("password-reset", invoice.to_string(), &signature));
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Fails when the application has no `APP_KEY`, such as before `key:generate`.
+///
+/// # Panics
+///
+/// Panics outside of the application. See [`Context`].
+#[track_caller]
+pub fn sign(purpose: &str, message: impl AsRef<[u8]>) -> crate::Result<String> {
+    let context = Context::expect("laravel::crypt::sign()");
+    let key = hmac::signing_key(&context.config().app).ok_or_else(|| {
+        crate::error::fail("values can't be signed without an `APP_KEY`: run `cargo run -- key:generate`")
+    })?;
+
+    Ok(hmac::sign(key, [purposed(purpose, message.as_ref())]))
+}
+
+/// Whether `signature` is the [signature](sign) of `message` for `purpose`, under the application's
+/// current key or any key in `APP_PREVIOUS_KEYS`, so rotating the key keeps earlier signatures
+/// valid. Signatures are compared in constant time.
+///
+/// # Panics
+///
+/// Panics outside of the application. See [`Context`].
+#[track_caller]
+#[must_use]
+pub fn verify(purpose: &str, message: impl AsRef<[u8]>, signature: &str) -> bool {
+    let context = Context::expect("laravel::crypt::verify()");
+    let payload = purposed(purpose, message.as_ref());
+
+    hmac::verifying_keys(&context.config().app).any(|key| hmac::verify(key, [&payload], signature))
+}
+
+/// The signed payload: the purpose's length as 8 big-endian bytes, the purpose, then the message.
+/// The length keeps the purpose and message apart, and its leading zero byte keeps the payload from
+/// matching any other value the framework signs with the application's key, such as a signed URL.
+fn purposed(purpose: &str, message: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(8 + purpose.len() + message.len());
+    payload.extend_from_slice(&(purpose.len() as u64).to_be_bytes());
+    payload.extend_from_slice(purpose.as_bytes());
+    payload.extend_from_slice(message);
+
+    payload
+}
+
 /// The cipher that an [`Encrypter`] uses, which `APP_CIPHER` sets. The default is AES-256-CBC.
 ///
 /// A `Cipher` parses from its [name](Self::name) in any case, and displays in upper case, such as

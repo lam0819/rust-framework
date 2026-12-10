@@ -7,6 +7,7 @@
     - [Encrypting a value](#encrypting-a-value)
     - [Decrypting a value](#decrypting-a-value)
     - [Encrypting other types](#encrypting-other-types)
+- [Signing values](#signing-values)
 - [Encrypting model columns](#encrypting-model-columns)
     - [Lists and structs](#encrypted-lists-and-structs)
     - [Querying encrypted columns](#querying-encrypted-columns)
@@ -150,6 +151,27 @@ if let Some(encrypted) = &user.github_token {
     // Call GitHub with token.access...
 }
 ```
+
+<a name="signing-values"></a>
+## Signing values
+
+Sometimes a value doesn't need to be secret, but you need to know that nobody changed it, such as an invoice number in a download token. `crypt::sign` signs a value with your `APP_KEY`, and `crypt::verify` checks it against the current key and each key in `APP_PREVIOUS_KEYS`, so rotating the key keeps existing signatures working:
+
+```rust
+use laravel::crypt;
+
+let token = format!("{invoice_id}.{expires_at}");
+let signature = crypt::sign("invoice-download", &token)?;
+
+// Later, when the token comes back...
+if !crypt::verify("invoice-download", &token, &signature) {
+    laravel::abort(403);
+}
+```
+
+The first argument names what the signature is for. A signature only verifies for the purpose it was signed for, so a token signed for one feature can't be replayed against another, and nothing you sign can pass as a [signed URL](urls.md#signed-urls). To sign links, use signed URLs instead.
+
+Only sign values that your own application checks. To sign a request for another service, such as a webhook, use a secret you share with that service, since it would need your `APP_KEY` to check the signature.
 
 <a name="encrypting-model-columns"></a>
 ## Encrypting model columns

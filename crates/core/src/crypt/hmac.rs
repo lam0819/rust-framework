@@ -3,6 +3,24 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
+use crate::config::app::App;
+
+/// The key that signs, which is always the current key. Previous keys only check values that were
+/// signed before the key was rotated. The key is the raw string, including any `base64:` prefix,
+/// as Laravel Classic uses it. A missing or empty key signs nothing.
+pub fn signing_key(app: &App) -> Option<&[u8]> {
+    app.key.as_deref().map(str::as_bytes).filter(|key| !key.is_empty())
+}
+
+/// The keys that verify: the current key, then each previous key, skipping empty ones.
+pub fn verifying_keys(app: &App) -> impl Iterator<Item = &[u8]> {
+    app.key
+        .iter()
+        .chain(&app.previous_keys)
+        .map(String::as_bytes)
+        .filter(|key| !key.is_empty())
+}
+
 /// The signature of `message` under `key`. The message's parts are signed as one value, in order.
 pub fn sign(key: &[u8], message: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
     hex::encode(mac(key, message).finalize().into_bytes())

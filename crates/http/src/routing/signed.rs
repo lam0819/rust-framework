@@ -135,7 +135,7 @@ pub fn sign_path(app: &App, origin: &str, path: &str) -> Result<String> {
         .split_once('?')
         .map_or((path, None), |(path, query)| (path, Some(query)));
 
-    let key = signing_key(app).ok_or_else(|| {
+    let key = hmac::signing_key(app).ok_or_else(|| {
         crate::error::fail("URLs can't be signed without an `APP_KEY`: run `cargo run -- key:generate`")
     })?;
     let signature = hmac::sign(key, [payload(origin, path, query)]);
@@ -195,7 +195,7 @@ pub fn verify(
     let signed = signed.join("&");
     let payload = payload(origin, path, Some(&signed));
 
-    if !keys(app).any(|key| hmac::verify(key, [&payload], signature)) {
+    if !hmac::verifying_keys(app).any(|key| hmac::verify(key, [&payload], signature)) {
         return Err(InvalidSignature::Incorrect);
     }
 
@@ -231,21 +231,6 @@ fn payload(origin: &str, path: &str, query: Option<&str>) -> String {
     }
 
     payload
-}
-
-/// The key that signs URLs, which is always the current key. Previous keys only check links that
-/// were signed before the key was rotated. The key is the raw string, including any `base64:`
-/// prefix. A missing or empty key signs nothing.
-fn signing_key(app: &App) -> Option<&[u8]> {
-    app.key.as_deref().map(str::as_bytes).filter(|key| !key.is_empty())
-}
-
-fn keys(app: &App) -> impl Iterator<Item = &[u8]> {
-    app.key
-        .iter()
-        .chain(&app.previous_keys)
-        .map(String::as_bytes)
-        .filter(|key| !key.is_empty())
 }
 
 fn decode(part: &str) -> (String, String) {
