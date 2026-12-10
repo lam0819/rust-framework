@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -18,7 +19,7 @@ use self::control::{Next, Signals};
 use super::QueueManager;
 use super::driver::stopped;
 use super::events::JobOutcome;
-use super::worker::{Processed, Worker};
+use super::worker::{AbortOnDrop, Processed, Worker};
 use crate::console::markup::clean;
 use crate::console::theme::{elapsed, type_label};
 use crate::console::{Commands, Console, clap, trap_stop};
@@ -67,7 +68,7 @@ struct Work {
 #[crate::console::command(long_running)]
 impl Work {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
-        let mut stop = trap_stop(console)?;
+        let stop = trap_stop(console)?;
         let (connection, queue) = manager.route(self.connection.as_deref(), None)?;
         let worker = Arc::new(Worker::new(&manager, &connection).await?);
         let queues = if self.queue.is_empty() {
@@ -79,7 +80,8 @@ impl Work {
 
         let deadline = self
             .max_time
-            .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+            .and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds)));
+        let (mut stop, _deadline) = stop_at(stop, deadline);
         let sleep = Duration::from_secs(self.sleep);
         let mut running = FuturesUnordered::new();
         let mut taken = 0_u64;
@@ -150,11 +152,6 @@ impl Work {
             if *stop.borrow() {
                 break;
             }
-            let wait = wait.map(|wait| {
-                deadline.map_or(wait, |deadline| {
-                    wait.min(deadline.saturating_duration_since(Instant::now()))
-                })
-            });
             tokio::select! {
                 biased;
                 () = stopped(&mut stop) => {}
@@ -170,6 +167,29 @@ impl Work {
         }
         lost.or(drain(&mut running, console).await).map_or(Ok(()), Err)
     }
+}
+
+/// Stop the worker when either `signal` fires or `deadline` passes.
+fn stop_at(
+    mut signal: watch::Receiver<bool>,
+    deadline: Option<Instant>,
+) -> (watch::Receiver<bool>, Option<AbortOnDrop<()>>) {
+    let Some(deadline) = deadline else {
+        return (signal, None);
+    };
+    if *signal.borrow() || Instant::now() >= deadline {
+        return (watch::channel(true).1, None);
+    }
+    let (sender, receiver) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        tokio::select! {
+            () = stopped(&mut signal) => {}
+            () = tokio::time::sleep_until(deadline) => {}
+        }
+        sender.send_replace(true);
+    });
+
+    (receiver, Some(AbortOnDrop(task)))
 }
 
 /// Start the worker's ticks and say which queues it works.

@@ -282,6 +282,41 @@ async fn stopping_the_worker_cancels_a_reserve_that_is_waiting_for_a_job() {
 }
 
 #[tokio::test]
+async fn max_time_cancels_a_reserve_that_is_waiting_for_a_job() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.queue.default = "polling".into();
+            config.queue.failed = laravel::config::queue::FailedJobs::Discard;
+            config
+                .queue
+                .add_connection("polling", ConnectionConfig::custom("polling"));
+        })
+        .with_services(|app| {
+            app.queue()
+                .extend("polling", |_app, _definition| async { Ok(PollingDriver) });
+        })
+        .create();
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.command("queue:work --max-time=1 --sleep=30"),
+    )
+    .await
+    .expect("the worker should stop at max-time without waiting for the poll to end");
+    result.assert_successful();
+
+    let interrupted = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.command("queue:work --max-time=60 --sleep=30")
+            .sends_signal(Signal::Interrupt),
+    )
+    .await
+    .expect("interrupting a worker with max-time should still stop it immediately");
+    interrupted.assert_successful();
+}
+
+#[tokio::test]
 async fn connections_using_an_unregistered_driver_stop_the_application() {
     let error = Application::configure()
         .replace_env(Env::default())
