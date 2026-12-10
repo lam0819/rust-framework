@@ -34,6 +34,7 @@ mod feature;
 mod feature_database;
 mod feature_templates;
 mod hashing;
+mod lang;
 mod logging;
 mod lottery;
 mod module_layers;

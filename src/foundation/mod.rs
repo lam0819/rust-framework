@@ -1186,11 +1186,13 @@ fn assemble(
         logging: log_layers,
         errors,
         head,
+        lang,
         commands,
         mut parts,
         ..
     } = registrar;
     let views = views.build(&config);
+    let lang = crate::lang::Translator::new(&config, lang).map_err(|error| StartupError::Lang(error.to_string()))?;
 
     let encrypter = Encrypter::from_config(&config.app);
     let handler = Arc::new(ErrorHandler::new(errors, &config));
@@ -1230,6 +1232,7 @@ fn assemble(
         parts.insert(views);
         parts.insert_shared(assets);
         parts.insert(head);
+        parts.insert(lang);
         parts.insert(crate::task::ticks::Ticking::default());
         parts.insert(AuthProblems(auth_problems));
 
@@ -1381,6 +1384,9 @@ pub enum StartupError {
     /// Bcrypt's rounds are out of the range it accepts.
     #[error("the application's password hashing is invalid: {0}")]
     Hashing(String),
+    /// A translation file can't be read or isn't a JSON object whose values are strings.
+    #[error("the application's translations are invalid: {0}")]
+    Lang(String),
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),

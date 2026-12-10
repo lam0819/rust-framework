@@ -21,6 +21,7 @@ pub mod filesystems;
 pub mod hashing;
 #[cfg(feature = "inertia")]
 pub mod inertia;
+pub mod lang;
 pub mod logging;
 pub mod mail;
 #[cfg(feature = "opentelemetry")]
@@ -280,6 +281,8 @@ sections! {
     /// Inertia server-side rendering.
     #[cfg(feature = "inertia")]
     inertia: inertia::Inertia,
+    /// The language the application translates into, and the directory that holds its translations.
+    lang: lang::Lang,
     /// The default log level and format, and the channels that receive each line.
     logging: logging::Logging,
     /// The named mailers and the default sender.

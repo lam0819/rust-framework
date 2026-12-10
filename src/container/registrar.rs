@@ -80,6 +80,7 @@ pub struct Registrar {
     pub(crate) logging: LogLayers,
     pub(crate) errors: Errors,
     pub(crate) head: HeadConfig,
+    pub(crate) lang: crate::lang::Namespaces,
     pub(crate) auth: crate::auth::AuthConfig,
     pub(crate) commands: Commands,
     pub(crate) schedule: Schedule,
@@ -114,6 +115,7 @@ impl Registrar {
             logging: LogLayers::default(),
             errors: Errors::default(),
             head: HeadConfig::default(),
+            lang: crate::lang::Namespaces::default(),
             auth: crate::auth::AuthConfig::default(),
             commands: Commands::default(),
             schedule: Schedule::default(),
@@ -339,6 +341,26 @@ impl Registrar {
     /// These register before the application's view callbacks.
     pub const fn views(&mut self) -> &mut ViewConfig {
         &mut self.views
+    }
+
+    /// Returns the translator's package namespaces, to register translations a package ships.
+    /// These register before the application's own service callbacks.
+    ///
+    /// ```
+    /// use laravel::container::Registrar;
+    /// use laravel::foundation::ServiceProvider;
+    ///
+    /// struct Package;
+    ///
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.lang().add("billing", "packages/billing/lang");
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub const fn lang(&mut self) -> &mut crate::lang::Namespaces {
+        &mut self.lang
     }
 
     /// Returns the log layers, to register `tracing` layers. These register before the
