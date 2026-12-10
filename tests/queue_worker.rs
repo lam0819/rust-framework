@@ -686,6 +686,20 @@ mod sqlite {
     use super::*;
 
     #[tokio::test]
+    async fn an_idle_worker_stops_at_its_max_time() {
+        let (_directory, url) = sqlite("queue-idle-max-time");
+        let app = application(url).await;
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            app.command("queue:work --max-time=1 --sleep=30"),
+        )
+        .await
+        .expect("the worker should stop before the 30-second sleep elapses")
+        .assert_successful();
+    }
+
+    #[tokio::test]
     async fn workers_take_queues_in_priority_order_and_stop_after_max_jobs() {
         let (_directory, url) = sqlite("queue-priority");
         let app = application(url).await;

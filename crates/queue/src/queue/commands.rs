@@ -150,6 +150,11 @@ impl Work {
             if *stop.borrow() {
                 break;
             }
+            let wait = wait.map(|wait| {
+                deadline.map_or(wait, |deadline| {
+                    wait.min(deadline.saturating_duration_since(Instant::now()))
+                })
+            });
             tokio::select! {
                 biased;
                 () = stopped(&mut stop) => {}
