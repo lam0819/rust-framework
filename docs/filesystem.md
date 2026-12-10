@@ -297,6 +297,8 @@ pub async fn invoice(
 
 Because downloads pass through your handler, you can authorize every request. Use `download` for private files like invoices rather than exposing a public URL.
 
+Both `download` and `response` send the file's `Last-Modified` date and answer a matching `If-Modified-Since` request with an empty `304 Not Modified`. Browsers and CDNs therefore skip unchanged files instead of downloading them again.
+
 <a name="file-urls"></a>
 ### File URLs
 

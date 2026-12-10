@@ -14,6 +14,7 @@ use crate::context::{Context, Internals};
 use crate::http::file::content_disposition;
 use crate::routing::{signed, url::encode_segment};
 use crate::time::Moment;
+use jiff::fmt::rfc2822::DateTimePrinter;
 
 /// A temporary upload URL that [`Disk::temporary_upload_url`] returns, along with the method and
 /// headers that the client must send with it unchanged.
@@ -32,8 +33,10 @@ pub struct SignedRequest {
 /// A response that sends a file from a disk, which [`Disk::download`] and [`Disk::response`] return.
 ///
 /// Return it from a handler. The response reads the file after the handler returns, and a missing
-/// file gets a `404`. The response supports `HEAD` requests and a single byte range, and it
-/// streams the file without reading it into memory.
+/// file gets a `404`. The response supports `HEAD` requests, a single byte range, and conditional
+/// requests: it sends the file's `Last-Modified` date and answers a matching `If-Modified-Since`
+/// with an empty `304 Not Modified`, so browsers and CDNs skip unchanged files. It streams the
+/// file without reading it into memory.
 ///
 /// ```no_run
 /// use laravel::storage::{self, FileResponse};
@@ -116,6 +119,26 @@ impl FileResponse {
             header::CONTENT_DISPOSITION,
             content_disposition(disposition, &self.name),
         );
+
+        // Conditional requests use the file's whole-second modification time, matching HTTP-date's
+        // resolution. A matching `If-Modified-Since` wins over `Range`, so it answers `304` first.
+        if let Some(modified) = metadata.last_modified.and_then(whole_second) {
+            if let Ok(value) = DateTimePrinter::new().timestamp_to_rfc9110_string(&modified) {
+                response_headers.insert(header::LAST_MODIFIED, HeaderValue::try_from(value)?);
+            }
+            if (*method == Method::GET || *method == Method::HEAD)
+                && !headers.contains_key(header::IF_NONE_MATCH)
+                && let Some(since) = headers
+                    .get(header::IF_MODIFIED_SINCE)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(parse_http_date)
+                && modified.as_second() <= since.as_second()
+            {
+                // The body is never attached to the response below, so a `304` streams nothing.
+                *response.status_mut() = StatusCode::NOT_MODIFIED;
+                return Ok(response);
+            }
+        }
 
         let selected = range.map(|value| byte_range(value, size)).transpose();
         let (start, length) = match selected {
@@ -458,6 +481,17 @@ fn upload_error(error: crate::Error) -> crate::Error {
         return crate::http::request::body_timed_out();
     }
     error
+}
+
+/// Truncates a modification time to whole seconds, the resolution of an HTTP date.
+fn whole_second(time: SystemTime) -> Option<jiff::Timestamp> {
+    let timestamp = jiff::Timestamp::try_from(time).ok()?;
+    jiff::Timestamp::from_second(timestamp.as_second()).ok()
+}
+
+/// Parses an `If-Modified-Since` value, ignoring a malformed date as RFC 9110 requires.
+fn parse_http_date(value: &str) -> Option<jiff::Timestamp> {
+    jiff::fmt::rfc2822::parse(value).ok().map(|date| date.timestamp())
 }
 
 pub(super) fn byte_range(value: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {

@@ -369,6 +369,66 @@ async fn downloads_and_mounts_handle_head_ranges_and_missing_files() {
 }
 
 #[tokio::test]
+async fn file_responses_send_last_modified_and_answer_if_modified_since() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    app.scope(async || {
+        storage::disk("local")
+            .unwrap()
+            .put("invoice.txt", "0123456789")
+            .await
+            .unwrap();
+    })
+    .await;
+
+    let response = app.get("/download").await;
+    response.assert_ok();
+    let last_modified = response
+        .header("last-modified")
+        .expect("a 200 sends the file's modification date")
+        .to_owned();
+
+    // A date equal to or newer than Last-Modified answers 304 with no body...
+    for since in [last_modified.as_str(), "Fri, 01 Jan 2100 00:00:00 GMT"] {
+        let not_modified = app.get("/download").header("if-modified-since", since).await;
+        not_modified.assert_status(304);
+        assert_eq!(not_modified.text(), "");
+        assert_eq!(not_modified.header("last-modified"), Some(last_modified.as_str()));
+    }
+
+    // An older date, or a malformed one, serves the complete file...
+    for since in ["Thu, 01 Jan 1970 00:00:00 GMT", "not a date"] {
+        let response = app.get("/download").header("if-modified-since", since).await;
+        response.assert_ok();
+        assert_eq!(response.text(), "0123456789");
+    }
+
+    // HEAD honours the condition too, and a 304 wins over Range...
+    let head = app
+        .request(laravel::http::Method::HEAD, "/download")
+        .header("if-modified-since", &last_modified)
+        .await;
+    head.assert_status(304);
+    assert_eq!(head.text(), "");
+    let ranged = app
+        .get("/download")
+        .header("if-modified-since", &last_modified)
+        .header("range", "bytes=2-5")
+        .await;
+    ranged.assert_status(304);
+    assert_eq!(ranged.text(), "");
+
+    // If-None-Match takes precedence, so the date is not evaluated...
+    let with_etag = app
+        .get("/download")
+        .header("if-modified-since", &last_modified)
+        .header("if-none-match", "\"anything\"")
+        .await;
+    with_etag.assert_ok();
+    assert_eq!(with_etag.text(), "0123456789");
+}
+
+#[tokio::test]
 async fn read_through_ranges_still_promote_the_complete_file() {
     use laravel::config::filesystems::ReadThroughDisk;
 
