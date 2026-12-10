@@ -1458,7 +1458,7 @@ Use `Option<UploadedFile>` for an optional file. For an `<input type="file" mult
 | Attribute | Passes when the field is |
 | --- | --- |
 | `file` | An uploaded file |
-| `image` | A JPEG, PNG, GIF, BMP, or WebP image |
+| `image` | A JPEG, PNG, GIF, BMP, WebP, or AVIF image |
 | `mimes("pdf", "video/*")` | A file of one of these types, named by extension (`pdf`) or by MIME type (`video/*` for any video) |
 | `extensions("csv")` | A file whose name has one of these extensions |
 | `min_kilobytes(10)` | A file of at least 10 kilobytes |

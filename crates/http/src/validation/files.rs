@@ -6,7 +6,7 @@ use crate::http::input::InputValue;
 
 /// The formats that the `image` rule accepts, detected by content. SVG isn't one, because an SVG
 /// file can carry scripts.
-const IMAGES: [&str; 5] = ["jpg", "png", "gif", "bmp", "webp"];
+const IMAGES: [&str; 6] = ["jpg", "png", "gif", "bmp", "webp", "avif"];
 
 pub(super) fn file(field: &Field<'_>) -> Option<Message> {
     every(field, Message::rule("file"), |_| true)

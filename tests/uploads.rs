@@ -11,6 +11,8 @@ use laravel::validation::{Valid, Validate};
 use serde_json::{Value, json};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+/// A minimal ISO BMFF header: an `ftyp` box with the `avif` major brand.
+const AVIF: &[u8] = b"\0\0\0\x18ftypavif\0\0\0\0mif1miaf";
 
 fn describe(file: Option<&UploadedFile>) -> Value {
     match file {
@@ -624,6 +626,38 @@ async fn file_rules_check_the_upload_under_the_fields_name() {
         .assert_invalid_messages(&[("avatar", "The avatar field must not be greater than 1 kilobytes.")]);
     app.post("/profile")
         .form([("name", "Taylor"), ("avatar", "me.png")])
+        .await
+        .assert_invalid_messages(&[("avatar", "The avatar field must be an image.")]);
+}
+
+#[tokio::test]
+async fn the_image_rule_accepts_avif_but_not_svg_or_renamed_text() {
+    let detected = app()
+        .post("/avatar")
+        .attach("avatar", Attachment::from_data(AVIF, "me.avif"))
+        .await;
+    assert_eq!(detected.json()["avatar"]["content_type"], "image/avif");
+    assert_eq!(detected.json()["avatar"]["extension"], "avif");
+
+    let app = app();
+    app.post("/profile")
+        .form([("name", "Taylor")])
+        .attach("avatar", Attachment::from_data(AVIF, "me.avif"))
+        .await
+        .assert_ok();
+
+    app.post("/profile")
+        .form([("name", "Taylor")])
+        .attach(
+            "avatar",
+            Attachment::from_data("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", "logo.svg"),
+        )
+        .await
+        .assert_invalid_messages(&[("avatar", "The avatar field must be an image.")]);
+
+    app.post("/profile")
+        .form([("name", "Taylor")])
+        .attach("avatar", Attachment::from_data("Just text", "me.avif"))
         .await
         .assert_invalid_messages(&[("avatar", "The avatar field must be an image.")]);
 }
